@@ -1,0 +1,1105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>MythOS — single-file</title>
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  /* ===========================
+     MythOS — 1980s liquid glass UI
+     single-file, draggable/resizable windows, taskbar, apps, boot/sign-in
+     =========================== */
+
+  :root {
+    --bg: #0b0f1a;
+    --glass: rgba(40, 65, 120, 0.55);
+    --glass-solid: rgba(40, 65, 120, 0.95);
+    --accent: #00ffd5;
+    --accent-2: #ff00a6;
+    --text: #e6f2ff;
+    --text-dim: #9cb7d9;
+    --shadow: 0 20px 50px rgba(0,0,0,0.6);
+    --border: rgba(255,255,255,0.2);
+    --blur: 14px;
+    --radius: 12px;
+    --anim-scale: 1;   /* animation smoothness multiplier */
+    --glass-mix: color-dodge;
+    --window-header: linear-gradient(90deg, rgba(0,255,213,0.2), rgba(255,0,166,0.2));
+    --accent-glow: 0 0 12px var(--accent);
+  }
+
+  html, body {
+    height: 100%;
+    background: radial-gradient(1200px 800px at 15% 20%, #0f1730, #0b0f1a);
+    color: var(--text);
+    font-family: "IBM Plex Mono", Consolas, monospace;
+    overflow: hidden;
+  }
+
+  /* scanlines + subtle CRT mask */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background:
+      linear-gradient(rgba(255,255,255,0.02), rgba(0,0,0,0.02)),
+      repeating-linear-gradient(to bottom, rgba(255,255,255,0.03), rgba(255,255,255,0.03) 1px, transparent 2px, transparent 3px);
+    mix-blend-mode: var(--glass-mix);
+    pointer-events: none;
+  }
+
+  /* boot screen */
+  #boot {
+    position: fixed; inset: 0;
+    display: grid; place-items: center;
+    background: radial-gradient(1200px 800px at 50% 50%, #111831, #05070c);
+    z-index: 10000;
+  }
+  .boot-card {
+    width: clamp(340px, 50vw, 720px);
+    padding: 28px;
+    border-radius: var(--radius);
+    backdrop-filter: blur(var(--blur));
+    background: var(--glass);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+  }
+  .boot-logo {
+    display: flex; align-items: center; gap: 16px; margin-bottom: 16px;
+  }
+  .boot-logo img { height: 64px; width: auto; image-rendering: -webkit-optimize-contrast; }
+  .boot-title { font-weight: 700; letter-spacing: 1px; }
+  .boot-specs {
+    font-size: 12px; color: var(--text-dim);
+    background: rgba(0,0,0,0.2); border: 1px solid var(--border);
+    padding: 10px; border-radius: 8px; height: 140px; overflow: auto; margin-top: 10px;
+  }
+  .boot-progress {
+    height: 4px; background: rgba(255,255,255,0.12); border-radius: 999px; overflow: hidden; margin-top: 16px;
+  }
+  .boot-progress div {
+    height: 100%; width: 0%;
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    box-shadow: var(--accent-glow);
+    transition: width calc(0.2s * var(--anim-scale)) ease;
+  }
+  .boot-hint { font-size: 12px; margin-top: 10px; color: var(--text-dim); }
+
+  /* sign-in screen */
+  #auth {
+    position: fixed; inset: 0; display: none; place-items: center; z-index: 9000;
+    background: linear-gradient(180deg, rgba(0,0,0,0.3), rgba(0,0,0,0.6));
+  }
+  .auth-card {
+    width: clamp(360px, 40vw, 560px);
+    padding: 24px; border-radius: var(--radius);
+    backdrop-filter: blur(var(--blur));
+    background: var(--glass);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+  }
+  .auth-head { display:flex; align-items:center; gap: 12px; margin-bottom: 12px; }
+  .auth-row { display:flex; gap: 10px; margin-top: 10px; }
+  .btn {
+    background: linear-gradient(90deg, rgba(0,255,213,0.15), rgba(255,0,166,0.15));
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 12px; border-radius: 8px; cursor: pointer;
+    transition: transform calc(0.2s * var(--anim-scale)) ease, box-shadow calc(0.2s * var(--anim-scale)) ease;
+  }
+  .btn:hover { transform: translateY(-1px); box-shadow: var(--accent-glow); }
+  .input {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: rgba(0,0,0,0.2); color: var(--text);
+  }
+
+  /* desktop + taskbar */
+  #desktop {
+    position: fixed; inset: 0;
+    background: transparent;
+    display: none;
+  }
+  #taskbar {
+    position: fixed; left:0; right:0; bottom:0; height: 40px;
+    background: rgba(12, 20, 40, 0.7);
+    border-top: 1px solid var(--border);
+    backdrop-filter: blur(calc(var(--blur) * 0.8));
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px; z-index: 5000;
+  }
+  .task-btn {
+    display:flex; align-items:center; gap:6px; padding: 6px 10px;
+    border-radius: 8px; cursor: pointer; border: 1px solid transparent;
+    color: var(--text); background: transparent;
+  }
+  .task-btn:hover { border-color: var(--border); }
+  .tray { margin-left: auto; display:flex; align-items:center; gap: 12px; color: var(--text-dim); }
+
+  /* windows */
+  .win {
+    position: absolute;
+    min-width: 280px; min-height: 160px;
+    background: var(--glass-solid); backdrop-filter: blur(var(--blur));
+    border: 1px solid var(--border); border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .win-head {
+    height: 32px; display:flex; align-items:center; justify-content: space-between;
+    padding: 0 8px; background: var(--window-header);
+    border-bottom: 1px solid var(--border); cursor: move;
+  }
+  .win-title { font-size: 13px; letter-spacing: 0.5px; }
+  .win-ctl { display:flex; gap: 6px; }
+  .ctl {
+    width: 22px; height: 22px; display:grid; place-items:center;
+    border-radius: 6px; cursor: pointer; border: 1px solid var(--border);
+    background: rgba(0,0,0,0.15);
+  }
+  .ctl:hover { box-shadow: var(--accent-glow); }
+  .win-body { padding: 10px; height: calc(100% - 32px); overflow: auto; }
+  .resize {
+    position: absolute; right: 0; bottom: 0; width: 14px; height: 14px;
+    cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, rgba(255,255,255,0.2) 50%);
+  }
+  .fullscreen .win-body { height: calc(100% - 32px); }
+  .hidden { display:none !important; }
+
+  /* app tiles */
+  .dock {
+    position: absolute; left: 16px; top: 16px; display:flex; gap: 12px; flex-wrap: wrap;
+  }
+  .tile {
+    width: 120px; height: 100px; border-radius: 10px;
+    border: 1px solid var(--border); background: rgba(0,0,0,0.25);
+    display:flex; flex-direction:column; justify-content:center; align-items:center; gap: 8px;
+    cursor: pointer; color: var(--text-dim); text-align:center;
+  }
+  .tile:hover { color: var(--text); box-shadow: var(--accent-glow); }
+
+  /* calculator */
+  .calc-grid {
+    display:grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+  }
+  .calc-btn { padding: 10px; border: 1px solid var(--border); background: rgba(0,0,0,0.2); border-radius: 8px; cursor:pointer; }
+  .calc-btn:hover { box-shadow: var(--accent-glow); }
+  .calc-display { padding: 8px; border:1px solid var(--border); background: rgba(0,0,0,0.3); border-radius: 8px; margin-bottom: 8px; word-wrap: break-word; min-height: 32px; }
+
+  /* games center panels */
+  .games-list { display:flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .game-chip { border:1px solid var(--border); border-radius: 999px; padding:6px 10px; cursor:pointer; background: rgba(0,0,0,0.2); }
+  .game-chip.active { background: rgba(0,255,213,0.12); color: var(--text); }
+  .game-board { border:1px solid var(--border); background: rgba(0,0,0,0.2); border-radius: 8px; padding: 8px; }
+
+  /* tic tac toe */
+  .ttt {
+    display:grid; grid-template-columns: repeat(3, 80px); gap: 6px;
+  }
+  .ttt .cell {
+    width: 80px; height: 80px; display:grid; place-items:center;
+    border:1px solid var(--border); border-radius: 6px; font-size: 24px; cursor:pointer;
+  }
+
+  /* snake */
+  .canvas {
+    border:1px solid var(--border); background: rgba(0,0,0,0.25); border-radius:8px;
+  }
+
+  /* HTML loader */
+  .loader-row { display:flex; gap:8px; margin-top:8px; }
+  .loader-frame { width:100%; height:300px; border:1px solid var(--border); border-radius:8px; background: rgba(0,0,0,0.2); }
+
+  /* settings sliders */
+  .setting-row { display:flex; align-items:center; gap:10px; margin: 6px 0; }
+  .setting-row input[type="range"] { width: 180px; }
+
+  /* color & accent picker */
+  .color-row { display:flex; gap:10px; flex-wrap:wrap; margin-top:8px; }
+  .swatch {
+    width:26px; height:26px; border-radius:6px; border:1px solid var(--border); cursor:pointer;
+  }
+
+  /* prevent see-through overlap (opaque core panel) */
+  .win-body::before {
+    content:""; position:absolute; inset: 32px 0 0 0; pointer-events:none;
+    backdrop-filter: none; /* ensure not mixing backgrounds */
+  }
+</style>
+</head>
+<body>
+
+<!-- BOOT SCREEN -->
+<div id="boot">
+  <div class="boot-card">
+    <div class="boot-logo">
+      <img src="mythOS.png" alt="MythOS logo" />
+      <div>
+        <div class="boot-title">MythOS v0.9 — cold start</div>
+        <div style="font-size:12px; color:var(--text-dim)">initializing devices • mounting runtime • calibrating animations</div>
+      </div>
+    </div>
+    <div class="boot-specs" id="bootSpecs"></div>
+    <div class="boot-progress"><div id="bootProgressBar"></div></div>
+    <div class="boot-hint">audio intro starts at boot; sign-in follows when ready.</div>
+  </div>
+</div>
+
+<!-- SIGN-IN -->
+<div id="auth">
+  <div class="auth-card">
+    <div class="auth-head">
+      <img src="mythOS.png" alt="logo" style="height:42px" />
+      <div>
+        <div style="font-weight:700">Welcome to MythOS</div>
+        <div style="font-size:12px; color:var(--text-dim)">sign in • sign up • or continue as guest</div>
+      </div>
+    </div>
+    <div class="auth-row">
+      <input id="authUser" class="input" placeholder="username" />
+      <input id="authPass" class="input" type="password" placeholder="password" />
+    </div>
+    <div class="auth-row">
+      <button class="btn" id="btnSignIn">Sign in</button>
+      <button class="btn" id="btnSignUp">Sign up</button>
+      <button class="btn" id="btnGuest">Guest mode</button>
+    </div>
+    <div id="authMsg" style="margin-top:8px; color:var(--text-dim); font-size:12px"></div>
+  </div>
+</div>
+
+<!-- DESKTOP -->
+<div id="desktop">
+  <div class="dock">
+    <div class="tile" onclick="openApp('settings')">
+      <div>Settings</div><div style="font-size:11px">theme • limits</div>
+    </div>
+    <div class="tile" onclick="openApp('calc')">
+      <div>Calculator</div><div style="font-size:11px">basic ops</div>
+    </div>
+    <div class="tile" onclick="openApp('games')">
+      <div>Games Center</div><div style="font-size:11px">arcade + board</div>
+    </div>
+    <div class="tile" onclick="openApp('loader')">
+      <div>HTML Loader</div><div style="font-size:11px">embed url/html</div>
+    </div>
+  </div>
+</div>
+
+<!-- TASKBAR -->
+<div id="taskbar" class="hidden">
+  <button class="task-btn" onclick="openApp('settings')">⚙ Settings</button>
+  <button class="task-btn" onclick="openApp('calc')">🧮 Calculator</button>
+  <button class="task-btn" onclick="openApp('games')">🎮 Games</button>
+  <button class="task-btn" onclick="openApp('loader')">📄 Loader</button>
+  <div class="tray">
+    <div id="sysUsage">CPU: 0% • GPU: sim • RAM: 0%</div>
+    <div id="clock"></div>
+  </div>
+</div>
+
+<!-- WINDOWS: SETTINGS -->
+<div class="win hidden" id="win-settings" style="left: 100px; top: 80px; width: 480px; height: 420px;">
+  <div class="win-head">
+    <div class="win-title">Settings</div>
+    <div class="win-ctl">
+      <div class="ctl" onclick="fullscreen('win-settings')">▣</div>
+      <div class="ctl" onclick="closeWin('win-settings')">✕</div>
+    </div>
+  </div>
+  <div class="win-body">
+    <div style="margin-bottom:8px; color:var(--text-dim)">appearance</div>
+    <div class="color-row">
+      <div class="swatch" style="background:#00ffd5" onclick="setAccent('#00ffd5','#ff00a6')"></div>
+      <div class="swatch" style="background:#ff8c00" onclick="setAccent('#ff8c00','#00e1ff')"></div>
+      <div class="swatch" style="background:#a3ff00" onclick="setAccent('#a3ff00','#ff007a')"></div>
+      <div class="swatch" style="background:#f0f" onclick="setAccent('#ff00ff','#00ffa3')"></div>
+      <div class="swatch" style="background:#ffd700" onclick="setAccent('#ffd700','#00bfff')"></div>
+    </div>
+    <div class="setting-row">
+      <div style="min-width:160px">Theme base</div>
+      <select id="themeBase" onchange="setBase(this.value)">
+        <option value="#0b0f1a">Dark Navy</option>
+        <option value="#101010">Carbon</option>
+        <option value="#1a001f">Neon Noir</option>
+        <option value="#001a12">Abyssal</option>
+      </select>
+    </div>
+
+    <hr style="border: none; border-top: 1px solid var(--border); margin: 10px 0" />
+
+    <div style="margin-bottom:8px; color:var(--text-dim)">performance limits</div>
+    <div class="setting-row">
+      <div style="min-width:160px">CPU limiter</div>
+      <input type="range" min="0" max="100" value="50" id="cpuLimit" oninput="updateLimits()" />
+      <div id="cpuVal">50%</div>
+    </div>
+    <div class="setting-row">
+      <div style="min-width:160px">GPU limiter (sim)</div>
+      <input type="range" min="0" max="100" value="50" id="gpuLimit" oninput="updateLimits()" />
+      <div id="gpuVal">50%</div>
+    </div>
+    <div class="setting-row">
+      <div style="min-width:160px">RAM limiter</div>
+      <input type="range" min="64" max="1024" value="256" id="ramLimit" oninput="updateLimits()" />
+      <div id="ramVal">256 MB</div>
+    </div>
+    <div class="setting-row">
+      <div style="min-width:160px">Animation smoothness</div>
+      <input type="range" min="0.5" max="2" step="0.1" value="1" id="animSmooth" oninput="setSmooth(this.value)" />
+      <div id="animVal">1.0x</div>
+    </div>
+    <div style="font-size:12px; color:var(--text-dim); margin-top:6px">
+      limits are simulated: cpu via task throttling, gpu via canvas update rate, ram via object pool cap.
+    </div>
+  </div>
+  <div class="resize" onmousedown="initResize(event, 'win-settings')"></div>
+</div>
+
+<!-- WINDOWS: CALCULATOR -->
+<div class="win hidden" id="win-calc" style="left: 260px; top: 120px; width: 360px; height: 360px;">
+  <div class="win-head">
+    <div class="win-title">Calculator</div>
+    <div class="win-ctl">
+      <div class="ctl" onclick="fullscreen('win-calc')">▣</div>
+      <div class="ctl" onclick="closeWin('win-calc')">✕</div>
+    </div>
+  </div>
+  <div class="win-body">
+    <div class="calc-display" id="calcDisplay"></div>
+    <div class="calc-grid">
+      <button class="calc-btn" onclick="calc('7')">7</button>
+      <button class="calc-btn" onclick="calc('8')">8</button>
+      <button class="calc-btn" onclick="calc('9')">9</button>
+      <button class="calc-btn" onclick="calc('/')">/</button>
+      <button class="calc-btn" onclick="calc('4')">4</button>
+      <button class="calc-btn" onclick="calc('5')">5</button>
+      <button class="calc-btn" onclick="calc('6')">6</button>
+      <button class="calc-btn" onclick="calc('*')">*</button>
+      <button class="calc-btn" onclick="calc('1')">1</button>
+      <button class="calc-btn" onclick="calc('2')">2</button>
+      <button class="calc-btn" onclick="calc('3')">3</button>
+      <button class="calc-btn" onclick="calc('-')">-</button>
+      <button class="calc-btn" onclick="calc('0')">0</button>
+      <button class="calc-btn" onclick="calc('.')">.</button>
+      <button class="calc-btn" onclick="calc('C')">C</button>
+      <button class="calc-btn" onclick="calc('+')">+</button>
+      <button class="calc-btn" onclick="calc('=')" style="grid-column: span 4">=</button>
+    </div>
+  </div>
+  <div class="resize" onmousedown="initResize(event, 'win-calc')"></div>
+</div>
+
+<!-- WINDOWS: HTML LOADER -->
+<div class="win hidden" id="win-loader" style="left: 320px; top: 160px; width: 520px; height: 420px;">
+  <div class="win-head">
+    <div class="win-title">HTML Loader</div>
+    <div class="win-ctl">
+      <div class="ctl" onclick="fullscreen('win-loader')">▣</div>
+      <div class="ctl" onclick="closeWin('win-loader')">✕</div>
+    </div>
+  </div>
+  <div class="win-body">
+    <div class="loader-row">
+      <input id="loaderUrl" class="input" placeholder="url to load (same-origin recommended)" />
+      <button class="btn" onclick="loadURL()">Load URL</button>
+    </div>
+    <div class="loader-row">
+      <textarea id="loaderHTML" class="input" placeholder="paste raw html" rows="4"></textarea>
+      <button class="btn" onclick="loadHTML()">Load HTML</button>
+    </div>
+    <iframe class="loader-frame" id="loaderFrame" sandbox="allow-scripts allow-forms allow-same-origin"></iframe>
+  </div>
+  <div class="resize" onmousedown="initResize(event, 'win-loader')"></div>
+</div>
+
+<!-- WINDOWS: GAMES CENTER -->
+<div class="win hidden" id="win-games" style="left: 140px; top: 140px; width: 760px; height: 520px;">
+  <div class="win-head">
+    <div class="win-title">Games Center</div>
+    <div class="win-ctl">
+      <div class="ctl" onclick="fullscreen('win-games')">▣</div>
+      <div class="ctl" onclick="closeWin('win-games')">✕</div>
+    </div>
+  </div>
+  <div class="win-body">
+    <div class="games-list" id="gamesList"></div>
+    <div id="gamePanel" class="game-board"></div>
+  </div>
+  <div class="resize" onmousedown="initResize(event, 'win-games')"></div>
+</div>
+
+<audio id="introAudio" src="intro.mp3"></audio>
+
+<script>
+/* ===========================
+   MythOS runtime
+   =========================== */
+
+const windows = {
+  settings: 'win-settings',
+  calc: 'win-calc',
+  loader: 'win-loader',
+  games: 'win-games',
+};
+
+let cpuLimiter = 0.5;    // 0..1 fraction
+let gpuLimiter = 0.5;    // 0..1 fraction (sim)
+let ramLimitMB = 256;    // MB cap (sim)
+let animSmooth = 1.0;
+let ramPool = [];        // simulated RAM pool
+let isFullscreen = {};
+let clockEl = null;
+let sysUsageEl = null;
+
+function $(id) { return document.getElementById(id); }
+
+/* boot sequence: 6–7 seconds, list specs, play intro */
+(function boot() {
+  const specs = $('bootSpecs');
+  const pb = $('bootProgressBar');
+  const audio = $('introAudio');
+
+  const data = [
+    `platform: ${navigator.platform || 'unknown'}`,
+    `userAgent: ${navigator.userAgent.substring(0, 120)}…`,
+    `cores: ${(navigator.hardwareConcurrency || 4)} threads`,
+    `memory: ${(navigator.deviceMemory ? navigator.deviceMemory + ' GB' : 'n/a')}`,
+    `lang: ${navigator.language}`,
+    `time: ${new Date().toLocaleString()}`
+  ];
+  specs.innerHTML = data.map(d => `• ${d}`).join('<br>');
+
+  // start audio immediately (autoplay may require user gesture in some browsers)
+  audio.play().catch(()=>{}); // best effort
+
+  let t = 0;
+  const total = 6500 + Math.random()*500; // 6–7s
+  const tick = () => {
+    t += 120;
+    const pct = Math.min(100, Math.round(t / total * 100));
+    pb.style.width = pct + '%';
+    if (t < total) setTimeout(tick, 120);
+    else {
+      $('boot').style.display = 'none';
+      $('auth').style.display = 'grid';
+    }
+  };
+  tick();
+})();
+
+/* auth */
+$('btnSignIn').onclick = () => {
+  const u = $('authUser').value.trim();
+  const p = $('authPass').value.trim();
+  if (!u || !p) { $('authMsg').textContent = 'enter username and password'; return; }
+  $('authMsg').textContent = 'signed in as ' + u;
+  setTimeout(enterDesktop, 600);
+};
+$('btnSignUp').onclick = () => {
+  const u = $('authUser').value.trim();
+  const p = $('authPass').value.trim();
+  if (!u || !p) { $('authMsg').textContent = 'choose a username and password'; return; }
+  $('authMsg').textContent = 'account created • signed in as ' + u;
+  setTimeout(enterDesktop, 600);
+};
+$('btnGuest').onclick = () => {
+  $('authMsg').textContent = 'guest mode enabled';
+  setTimeout(enterDesktop, 300);
+};
+
+function enterDesktop() {
+  $('auth').style.display = 'none';
+  $('desktop').style.display = 'block';
+  $('taskbar').classList.remove('hidden');
+  clockEl = $('clock');
+  sysUsageEl = $('sysUsage');
+  startClock();
+  simulateUsage();
+}
+
+/* taskbar clock */
+function startClock() {
+  const tick = () => { clockEl.textContent = new Date().toLocaleString(); setTimeout(tick, 1000); };
+  tick();
+}
+
+/* simulated CPU/GPU/RAM usage display */
+function simulateUsage() {
+  let cpu = 0, ram = 0;
+  const loop = () => {
+    cpu = Math.round(cpuLimiter * (40 + Math.random()*60));
+    ram = Math.min(ramLimitMB, 64 + Math.round(Math.random()*ramLimitMB));
+    sysUsageEl.textContent = `CPU: ${cpu}% • GPU: ${Math.round(gpuLimiter*100)}% • RAM: ${ram}MB`;
+    setTimeout(loop, 1200);
+  };
+  loop();
+}
+
+/* windows: open/close/fullscreen */
+function openApp(key) {
+  const id = windows[key];
+  const win = $(id);
+  win.classList.remove('hidden');
+  bringToFront(win);
+}
+function closeWin(id) { $(id).classList.add('hidden'); }
+function fullscreen(id) {
+  const win = $(id);
+  const fs = !isFullscreen[id];
+  isFullscreen[id] = fs;
+  if (fs) {
+    win.dataset.prev = JSON.stringify({left: win.style.left, top: win.style.top, width: win.style.width, height: win.style.height});
+    win.classList.add('fullscreen');
+    win.style.left = '0px'; win.style.top = '0px';
+    win.style.width = window.innerWidth + 'px';
+    win.style.height = (window.innerHeight - 40) + 'px';
+  } else {
+    const prev = JSON.parse(win.dataset.prev || '{}');
+    win.classList.remove('fullscreen');
+    win.style.left = prev.left || '100px';
+    win.style.top = prev.top || '80px';
+    win.style.width = prev.width || '480px';
+    win.style.height = prev.height || '420px';
+  }
+  bringToFront(win);
+}
+
+/* drag + z-index */
+let dragState = null;
+document.addEventListener('mousedown', (e) => {
+  const head = e.target.closest('.win-head');
+  if (!head) return;
+  const win = head.parentElement;
+  bringToFront(win);
+  dragState = {
+    win,
+    offsetX: e.clientX - win.offsetLeft,
+    offsetY: e.clientY - win.offsetTop
+  };
+});
+document.addEventListener('mousemove', (e) => {
+  if (!dragState) return;
+  const {win, offsetX, offsetY} = dragState;
+  win.style.left = Math.max(0, Math.min(window.innerWidth - win.offsetWidth, e.clientX - offsetX)) + 'px';
+  win.style.top = Math.max(0, Math.min(window.innerHeight - 40 - win.offsetHeight, e.clientY - offsetY)) + 'px';
+});
+document.addEventListener('mouseup', () => dragState = null);
+
+let zTop = 1000;
+function bringToFront(win) { win.style.zIndex = (++zTop).toString(); }
+
+/* resize */
+function initResize(e, id) {
+  e.preventDefault();
+  const win = $(id);
+  bringToFront(win);
+  const start = {x: e.clientX, y: e.clientY, w: win.offsetWidth, h: win.offsetHeight};
+  function move(ev) {
+    const dx = ev.clientX - start.x, dy = ev.clientY - start.y;
+    win.style.width = Math.max(280, start.w + dx) + 'px';
+    win.style.height = Math.max(160, start.h + dy) + 'px';
+  }
+  function up() { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); }
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+}
+
+/* calculator logic */
+let calcExpr = '';
+function calc(tok) {
+  if (tok === 'C') { calcExpr = ''; }
+  else if (tok === '=') {
+    try {
+      // basic safe eval: only digits and operators
+      if (!/^[0-9+\-*/. ()]+$/.test(calcExpr)) throw new Error('invalid');
+      calcExpr = String(Function('return (' + calcExpr + ')')());
+    } catch { calcExpr = 'error'; }
+  } else { calcExpr += tok; }
+  $('calcDisplay').textContent = calcExpr;
+}
+
+/* loader */
+function loadURL() {
+  const url = $('loaderUrl').value.trim();
+  if (!url) return;
+  $('loaderFrame').src = url;
+}
+function loadHTML() {
+  const html = $('loaderHTML').value;
+  const blob = new Blob([html], {type:'text/html'});
+  $('loaderFrame').src = URL.createObjectURL(blob);
+}
+
+/* settings: color & theme */
+function setAccent(a1, a2) {
+  document.documentElement.style.setProperty('--accent', a1);
+  document.documentElement.style.setProperty('--accent-2', a2);
+  document.documentElement.style.setProperty('--accent-glow', `0 0 12px ${a1}`);
+}
+function setBase(hex) {
+  document.documentElement.style.setProperty('--bg', hex);
+  document.body.style.background = `radial-gradient(1200px 800px at 15% 20%, ${shade(hex,20)}, ${hex})`;
+}
+function shade(hex, amt) {
+  const c = hex.replace('#','');
+  const num = parseInt(c,16);
+  let r = (num >> 16) + amt, g = (num >> 8 & 0xFF) + amt, b = (num & 0xFF) + amt;
+  r = Math.max(0, Math.min(255, r)); g = Math.max(0, Math.min(255, g)); b = Math.max(0, Math.min(255, b));
+  return '#' + (r<<16 | g<<8 | b).toString(16).padStart(6,'0');
+}
+function updateLimits() {
+  const cpu = +$('cpuLimit').value, gpu = +$('gpuLimit').value, ram = +$('ramLimit').value;
+  cpuLimiter = cpu / 100; gpuLimiter = gpu / 100; ramLimitMB = ram;
+  $('cpuVal').textContent = cpu + '%';
+  $('gpuVal').textContent = gpu + '%';
+  $('ramVal').textContent = ram + ' MB';
+  capRamPool();
+}
+function setSmooth(val) {
+  animSmooth = parseFloat(val);
+  document.documentElement.style.setProperty('--anim-scale', animSmooth);
+  $('animVal').textContent = animSmooth.toFixed(1) + 'x';
+}
+
+/* RAM pool simulation */
+function capRamPool() {
+  const bytes = ramLimitMB * 1024 * 1024;
+  let size = ramPool.reduce((s, b)=> s + b.length, 0);
+  while (size > bytes && ramPool.length) {
+    const b = ramPool.pop();
+    size -= b.length;
+  }
+}
+/* allocate some pool periodically to exercise limiter */
+setInterval(() => {
+  const chunkSize = Math.floor((ramLimitMB * 1024 * 1024) * 0.05);
+  if (chunkSize <= 0) return;
+  const arr = new Uint8Array(Math.min(chunkSize, 4 * 1024 * 1024));
+  ramPool.push(arr);
+  capRamPool();
+}, 2000);
+
+/* Games Center */
+const games = [
+  {id:'blackjack', name:'Blackjack'},
+  {id:'minesweeper', name:'Minesweeper'},
+  {id:'snake', name:'Snake'},
+  {id:'chess', name:'Chess'},
+  {id:'tictactoe', name:'Tic Tac Toe'},
+  {id:'pong', name:'Pong'},
+];
+
+(function initGamesUI(){
+  const gl = $('gamesList');
+  games.forEach(g=>{
+    const chip = document.createElement('div');
+    chip.className = 'game-chip';
+    chip.textContent = g.name;
+    chip.onclick = () => { document.querySelectorAll('.game-chip').forEach(c=>c.classList.remove('active')); chip.classList.add('active'); loadGame(g.id); };
+    gl.appendChild(chip);
+  });
+  loadGame('tictactoe'); // default
+})();
+
+function loadGame(id) {
+  const panel = $('gamePanel');
+  panel.innerHTML = '';
+  if (id === 'tictactoe') ttt(panel);
+  else if (id === 'snake') snake(panel);
+  else if (id === 'pong') pong(panel);
+  else if (id === 'minesweeper') mines(panel);
+  else if (id === 'blackjack') blackjack(panel);
+  else if (id === 'chess') chess(panel);
+}
+
+/* Tic Tac Toe with local/AI */
+function ttt(panel) {
+  const state = Array(9).fill(null);
+  let turn = 'X';
+  let modeAI = true;
+  const ui = document.createElement('div');
+  ui.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+      <button class="btn" id="tttReset">Reset</button>
+      <label style="font-size:12px; color:var(--text-dim)">
+        <input type="checkbox" id="tttAI" checked /> vs AI
+      </label>
+      <div id="tttMsg" style="margin-left:auto; font-size:12px; color:var(--text-dim)">X starts</div>
+    </div>
+    <div class="ttt" id="tttGrid"></div>
+  `;
+  panel.appendChild(ui);
+  const grid = ui.querySelector('#tttGrid');
+  for (let i=0;i<9;i++){
+    const c = document.createElement('div');
+    c.className = 'cell';
+    c.onclick = () => {
+      if (state[i] || winner(state)) return;
+      state[i] = turn; c.textContent = turn;
+      turn = turn === 'X' ? 'O' : 'X';
+      updateMsg();
+      if (modeAI && !winner(state) && turn === 'O') {
+        const j = bestMove(state, 'O');
+        if (j != null) {
+          const cell = grid.children[j];
+          state[j] = 'O'; cell.textContent = 'O';
+          turn = 'X'; updateMsg();
+        }
+      }
+    };
+    grid.appendChild(c);
+  }
+  ui.querySelector('#tttReset').onclick = () => { for (let i=0;i<9;i++){state[i]=null; grid.children[i].textContent='';} turn='X'; updateMsg(); };
+  ui.querySelector('#tttAI').onchange = (e)=>{ modeAI = e.target.checked; };
+  function updateMsg(){
+    const w = winner(state);
+    ui.querySelector('#tttMsg').textContent = w ? `winner: ${w}` : `turn: ${turn}`;
+  }
+  function winner(s){
+    const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+    for (const [a,b,c] of lines) if (s[a] && s[a]===s[b] && s[a]===s[c]) return s[a];
+    if (s.every(Boolean)) return 'draw';
+    return null;
+  }
+  function bestMove(s, me){
+    // simple: win > block > center > corner > random
+    const other = me === 'X' ? 'O' : 'X';
+    const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+    // win
+    for (let i=0;i<9;i++) if (!s[i]) { s[i]=me; if (winner(s)===me) { s[i]=null; return i; } s[i]=null; }
+    // block
+    for (let i=0;i<9;i++) if (!s[i]) { s[i]=other; if (winner(s)===other) { s[i]=null; return i; } s[i]=null; }
+    if (!s[4]) return 4;
+    const corners = [0,2,6,8].filter(i=>!s[i]);
+    if (corners.length) return corners[Math.floor(Math.random()*corners.length)];
+    const empties = s.map((v,i)=>v?null:i).filter(v=>v!==null);
+    return empties.length ? empties[Math.floor(Math.random()*empties.length)] : null;
+  }
+}
+
+/* Snake (canvas) */
+function snake(panel) {
+  const ui = document.createElement('div');
+  ui.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+      <button class="btn" id="snReset">Reset</button>
+      <div style="font-size:12px; color:var(--text-dim)">arrows to move</div>
+    </div>
+  `;
+  const canvas = document.createElement('canvas');
+  canvas.width = 420; canvas.height = 300; canvas.className = 'canvas';
+  panel.appendChild(ui); panel.appendChild(canvas);
+  const ctx = canvas.getContext('2d');
+  let grid = 15, vx=1, vy=0, snake=[{x:3,y:3}], food={x:10,y:10}, dead=false;
+  function placeFood(){ food = {x: Math.floor(Math.random()* (canvas.width/grid)), y: Math.floor(Math.random()* (canvas.height/grid))}; }
+  function step(){
+    if (dead) return;
+    if (Math.random() > gpuLimiter) { requestAnimationFrame(step); return; } // GPU limiter sim
+    const head = {x: (snake[0].x+vx+canvas.width/grid)% (canvas.width/grid), y: (snake[0].y+vy+canvas.height/grid)% (canvas.height/grid)};
+    snake.unshift(head);
+    if (head.x===food.x && head.y===food.y) placeFood(); else snake.pop();
+    for (let i=1;i<snake.length;i++) if (snake[i].x===head.x && snake[i].y===head.y) dead=true;
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+    ctx.fillRect(food.x*grid, food.y*grid, grid-1, grid-1);
+    ctx.fillStyle = '#e6f2ff';
+    snake.forEach(s=>ctx.fillRect(s.x*grid, s.y*grid, grid-1, grid-1));
+    requestAnimationFrame(step);
+  }
+  document.addEventListener('keydown', (e)=>{
+    if (e.key==='ArrowUp' && vy!==1) vy=-1;
+    else if (e.key==='ArrowDown' && vy!==-1) vy=1;
+    else if (e.key==='ArrowLeft' && vx!==1) vx=-1;
+    else if (e.key==='ArrowRight' && vx!==-1) vx=1;
+  });
+  placeFood(); step();
+  ui.querySelector('#snReset').onclick = () => { vx=1; vy=0; snake=[{x:3,y:3}]; placeFood(); dead=false; };
+}
+
+/* Pong (canvas, local/AI toggle) */
+function pong(panel) {
+  const ui = document.createElement('div');
+  ui.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+      <label style="font-size:12px; color:var(--text-dim)"><input type="checkbox" id="pongAI" checked /> right paddle AI</label>
+      <div style="font-size:12px; color:var(--text-dim); margin-left:auto">W/S left • Up/Down right</div>
+    </div>
+  `;
+  panel.appendChild(ui);
+  const c = document.createElement('canvas'); c.width = 640; c.height = 360; c.className = 'canvas'; panel.appendChild(c);
+  const ctx = c.getContext('2d');
+  let ball = {x:320,y:180,vx:3,vy:2}, p1=150, p2=150, ai=true, speed=3;
+  function draw(){
+    if (Math.random() > gpuLimiter) { requestAnimationFrame(draw); return; }
+    ctx.clearRect(0,0,c.width,c.height);
+    ctx.fillStyle = '#e6f2ff'; ctx.fillRect(20,p1,10,80); ctx.fillRect(c.width-30,p2,10,80);
+    ctx.beginPath(); ctx.arc(ball.x,ball.y,6,0,Math.PI*2); ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(); ctx.fill();
+    ball.x+=ball.vx; ball.y+=ball.vy;
+    if (ball.y<0||ball.y>c.height) ball.vy*=-1;
+    if (ball.x<30 && ball.y>p1 && ball.y<p1+80) ball.vx = Math.abs(ball.vx)+0.5;
+    if (ball.x>c.width-40 && ball.y>p2 && ball.y<p2+80) ball.vx = -Math.abs(ball.vx)-0.5;
+    if (ball.x<0||ball.x>c.width){ ball={x:c.width/2,y:c.height/2,vx: (Math.random()<0.5?-1:1)*speed, vy:(Math.random()<0.5?-1:1)*speed}; }
+    if (ai) p2 += (ball.y - (p2+40)) * 0.08 * gpuLimiter;
+    requestAnimationFrame(draw);
+  }
+  document.addEventListener('keydown',(e)=>{
+    if (e.key==='w') p1 = Math.max(0, p1 - 10);
+    if (e.key==='s') p1 = Math.min(c.height-80, p1 + 10);
+    if (!ai && e.key==='ArrowUp') p2 = Math.max(0, p2 - 10);
+    if (!ai && e.key==='ArrowDown') p2 = Math.min(c.height-80, p2 + 10);
+  });
+  ui.querySelector('#pongAI').onchange = e => ai = e.target.checked;
+  draw();
+}
+
+/* Minesweeper (tiny implementation) */
+function mines(panel) {
+  const rows=10, cols=14, mines=24;
+  const ui = document.createElement('div');
+  const board = document.createElement('div');
+  board.style.display='grid'; board.style.gridTemplateColumns = `repeat(${cols}, 24px)`; board.style.gap = '2px';
+  const cells = []; let placed=false; let alive=true;
+  ui.innerHTML = `<div style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+    <button class="btn" id="msReset">Reset</button>
+    <div style="font-size:12px; color:var(--text-dim)">left click: reveal • right click: flag</div>
+  </div>`;
+  panel.appendChild(ui); panel.appendChild(board);
+  function place(safeIndex){
+    let m=0; const set = new Set([safeIndex]);
+    while (m<mines){
+      const i = Math.floor(Math.random()*rows*cols);
+      if (!set.has(i)) { set.add(i); m++; }
+    }
+    for (let i=0;i<rows*cols;i++){
+      cells[i].mine = set.has(i) && i!==safeIndex;
+    }
+    for (let i=0;i<rows*cols;i++){
+      cells[i].n = neighbors(i).filter(j=>cells[j].mine).length;
+    }
+    placed=true;
+  }
+  function neighbors(i){
+    const r = Math.floor(i/cols), c = i%cols, ns=[];
+    for (let dr=-1; dr<=1; dr++) for (let dc=-1; dc<=1; dc++){
+      if (dr===0&&dc===0) continue;
+      const rr=r+dr, cc=c+dc;
+      if (rr>=0 && rr<rows && cc>=0 && cc<cols) ns.push(rr*cols+cc);
+    }
+    return ns;
+  }
+  function reveal(i){
+    if (!alive) return;
+    const cell = cells[i];
+    if (cell.revealed||cell.flag) return;
+    if (!placed) place(i);
+    cell.revealed=true; cell.el.textContent = cell.mine ? '💥' : (cell.n||'');
+    cell.el.style.background = 'rgba(0,255,213,0.12)';
+    if (cell.mine){ alive=false; cell.el.style.color='#ff4d4d'; }
+    if (!cell.mine && cell.n===0) neighbors(i).forEach(reveal);
+  }
+  for (let i=0;i<rows*cols;i++){
+    const el = document.createElement('div');
+    el.style.width='24px'; el.style.height='24px'; el.style.border='1px solid var(--border)';
+    el.style.borderRadius='4px'; el.style.display='grid'; el.style.placeItems='center';
+    el.style.background='rgba(0,0,0,0.2)'; el.style.cursor='pointer'; el.style.userSelect='none';
+    board.appendChild(el);
+    const cell = {el, revealed:false, flag:false, mine:false, n:0};
+    cells.push(cell);
+    el.oncontextmenu = (e)=>{ e.preventDefault(); cell.flag=!cell.flag; el.textContent = cell.flag?'⚑':''; };
+    el.onclick = ()=> reveal(i);
+  }
+  ui.querySelector('#msReset').onclick = ()=>{ board.innerHTML=''; cells.length=0; placed=false; alive=true; mines(panel); };
+}
+
+/* Blackjack (simple) */
+function blackjack(panel) {
+  const ui = document.createElement('div');
+  ui.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+      <button class="btn" id="bjDeal">Deal</button>
+      <button class="btn" id="bjHit">Hit</button>
+      <button class="btn" id="bjStand">Stand</button>
+      <div id="bjMsg" style="margin-left:auto; font-size:12px; color:var(--text-dim)">ready</div>
+    </div>
+    <div style="display:flex; gap:16px">
+      <div><div style="color:var(--text-dim); font-size:12px">Player</div><div id="bjP"></div></div>
+      <div><div style="color:var(--text-dim); font-size:12px">Dealer</div><div id="bjD"></div></div>
+    </div>
+  `;
+  panel.appendChild(ui);
+  let deck=[], p=[], d=[], active=false, hideDealerCard=false;
+  function buildDeck(){ deck=[]; const ranks=[2,3,4,5,6,7,8,9,10,'J','Q','K','A']; const suits=['♠','♥','♦','♣']; suits.forEach(s=>ranks.forEach(r=>deck.push(r+s))); }
+  function draw(){ return deck.splice(Math.floor(Math.random()*deck.length),1)[0]; }
+  function score(hand){
+    let v=0, aces=0;
+    for (const c of hand){
+      const r = c.slice(0,-1);
+      if (r==='J'||r==='Q'||r==='K') v+=10;
+      else if (r==='A') { v+=11; aces++; }
+      else v+= +r;
+    }
+    while (v>21 && aces>0){ v-=10; aces--; }
+    return v;
+  }
+  function render(){
+    $('bjP').textContent = p.join(' ') + '  (' + score(p) + ')';
+    $('bjD').textContent = hideDealerCard ? (d[0] + ' [hidden]') : (d.join(' ') + '  (' + score(d) + ')');
+  }
+  $('bjDeal').onclick = () => { buildDeck(); p=[draw(),draw()]; d=[draw(),draw()]; hideDealerCard=true; active=true; $('bjMsg').textContent='hit or stand'; render(); };
+  $('bjHit').onclick = () => { if(!active) return; p.push(draw()); render(); if (score(p)>21){ $('bjMsg').textContent='player bust'; active=false; hideDealerCard=false; render(); } };
+  $('bjStand').onclick = () => {
+    if(!active) return;
+    hideDealerCard=false;
+    while (score(d)<17) d.push(draw());
+    render();
+    const sP=score(p), sD=score(d);
+    $('bjMsg').textContent = sD>21 || sP>sD ? 'player wins' : sP===sD ? 'push' : 'dealer wins';
+    active=false;
+  };
+}
+
+/* Chess (very compact — local vs simple AI) */
+function chess(panel) {
+  const ui = document.createElement('div');
+  ui.innerHTML = `
+    <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px">
+      <button class="btn" id="chReset">Reset</button>
+      <label style="font-size:12px; color:var(--text-dim)"><input type="checkbox" id="chAI" checked /> black AI</label>
+      <div id="chMsg" style="margin-left:auto; font-size:12px; color:var(--text-dim)">white to move</div>
+    </div>
+  `;
+  panel.appendChild(ui);
+  const board = document.createElement('div');
+  board.style.display='grid'; board.style.gridTemplateColumns='repeat(8, 48px)'; board.style.gap='2px';
+  panel.appendChild(board);
+
+  let squares=[], turn='w', ai=true;
+  let pos = [
+    'r','n','b','q','k','b','n','r',
+    'p','p','p','p','p','p','p','p',
+    '','','','','','','','',
+    '','','','','','','','',
+    '','','','','','','','',
+    '','','','','','','','',
+    'P','P','P','P','P','P','P','P',
+    'R','N','B','Q','K','B','N','R'
+  ];
+  function render(){
+    board.innerHTML=''; squares=[];
+    for(let i=0;i<64;i++){
+      const el = document.createElement('div');
+      el.style.width='48px'; el.style.height='48px';
+      el.style.border='1px solid var(--border)'; el.style.borderRadius='6px';
+      el.style.display='grid'; el.style.placeItems='center'; el.style.cursor='pointer';
+      el.style.background = (Math.floor(i/8)+i)%2 ? 'rgba(0,0,0,0.25)' : 'rgba(255,255,255,0.08)';
+      el.textContent = pieceGlyph(pos[i]);
+      board.appendChild(el);
+      squares.push(el);
+    }
+  }
+  function pieceGlyph(p){ if(!p) return ''; const map={P:'♙',R:'♖',N:'♘',B:'♗',Q:'♕',K:'♔',p:'♟',r:'♜',n:'♞',b:'♝',q:'♛',k:'♚'}; return map[p]||''; }
+  render();
+  let sel=null;
+  board.addEventListener('click',(e)=>{
+    const i = [...board.children].indexOf(e.target);
+    if (i<0) return;
+    if (sel==null) {
+      if (!pos[i]) return;
+      const mine = (turn==='w' ? /[PRNBQK]/ : /[prnbqk]/).test(pos[i]);
+      if (!mine) return;
+      sel = i; highlight(sel, true);
+    } else {
+      if (i===sel){ highlight(sel,false); sel=null; return; }
+      if (legal(sel, i)){ pos[i] = pos[sel]; pos[sel]=''; turn = turn==='w'?'b':'w'; highlight(sel,false); sel=null; render(); if (ai && turn==='b') setTimeout(aiMove, 200); }
+      else { highlight(sel,false); sel=null; }
+    }
+  });
+  function highlight(i, on){ if (on) squares[i].style.boxShadow = '0 0 12px var(--accent)'; else squares[i].style.boxShadow='none'; }
+  function legal(a,b){
+    // ultra-simplified: allows most basic moves, no checks/advanced rules
+    const piece = pos[a]; if (!piece) return false;
+    const isW = /[A-Z]/.test(piece);
+    const da = Math.floor(a/8), ca = a%8;
+    const db = Math.floor(b/8), cb = b%8;
+    const dr = db-da, dc = cb-ca;
+    const target = pos[b];
+    const capture = target && (/[A-Z]/.test(target)!==isW);
+    const empty = !target;
+    const abs = (x)=>Math.abs(x);
+
+    function clearLine(){
+      const stepR = Math.sign(dr), stepC = Math.sign(dc);
+      let r = da + stepR, c = ca + stepC;
+      while (r!==db || c!==cb){
+        if (pos[r*8+c]) return false;
+        r += stepR; c += stepC;
+      }
+      return true;
+    }
+
+    switch (piece.toUpperCase()){
+      case 'P':
+        const dir = isW ? -1 : 1;
+        if (dc===0 && dr===dir && empty) return true;
+        if (dc===0 && dr===2*dir && empty && pos[(da+dir)*8+ca]==='' && ((isW&&da===6)||(!isW&&da===1))) return true;
+        if (abs(dc)===1 && dr===dir && capture) return true;
+        return false;
+      case 'R':
+        if (dc===0 || dr===0) return clearLine() && (empty||capture);
+        return false;
+      case 'B':
+        if (abs(dc)===abs(dr)) return clearLine() && (empty||capture);
+        return false;
+      case 'Q':
+        if (dc===0 || dr===0 || abs(dc)===abs(dr)) return clearLine() && (empty||capture);
+        return false;
+      case 'N':
+        if (abs(dc)*abs(dr)===2) return empty||capture;
+        return false;
+      case 'K':
+        if (abs(dc)<=1 && abs(dr)<=1) return empty||capture;
+        return false;
+    }
+  }
+  function aiMove(){
+    // trivial AI: pick first legal black move
+    for (let a=0;a<64;a++){
+      if (!pos[a] || /[A-Z]/.test(pos[a])) continue;
+      for (let b=0;b<64;b++){
+        if (legal(a,b)) { pos[b]=pos[a]; pos[a]=''; turn='w'; render(); return; }
+      }
+    }
+  }
+  $('chReset').onclick = ()=>{ chess(panel); };
+  $('chAI').onchange = e => ai = e.target.checked;
+}
+
+/* bring up Settings initially */
+document.addEventListener('keydown', (e)=>{
+  if (e.key.toLowerCase()==='f11') {
+    e.preventDefault();
+    fullscreen('win-settings');
+  }
+});
+
+/* animation smoothness throttling example for background tasks */
+function throttledTask(fn, baseMs=16) {
+  const interval = baseMs / cpuLimiter;
+  setTimeout(fn, interval);
+}
+
+/* init default accent */
+setAccent('#00ffd5','#ff00a6');
+
+/* ensure windows are draggable even when clicking close/fullscreen accidentally drag */
+document.querySelectorAll('.win').forEach(win=>{
+  const head = win.querySelector('.win-head');
+  head.addEventListener('dblclick', ()=>fullscreen(win.id));
+});
+
+/* UTC note: boot audio starts at page load; some browsers require interaction to unmute. */
+
+/* expose openApp for dock tiles on the desktop after auth */
+window.openApp = openApp;
+</script>
+</body>
+</html>
